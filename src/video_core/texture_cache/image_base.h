@@ -8,11 +8,13 @@
 #include <algorithm>
 #include <array>
 #include <optional>
+#include <string_view>
 #include <vector>
 #include <boost/container/small_vector.hpp>
 
 #include "common/common_funcs.h"
 #include "common/common_types.h"
+#include "common/logging.h"
 #include "video_core/texture_cache/image_info.h"
 #include "video_core/texture_cache/image_view_info.h"
 #include "video_core/texture_cache/types.h"
@@ -60,6 +62,11 @@ enum class ImageFlagBits : u32 {
     /// device memory when the guest memory under it can hold data (Image::BindTiles), and only
     /// the parts written are uploaded.
     SparseTiles = 1 << 23,
+    /// Its own address space mapped it to more than one device range when it was made (with
+    /// Sparse only when the texture says so).
+    NonContiguous = 1 << 24,
+    GuestReplacedContents = 1 << 25,
+    CompactLayers = 1 << 26,
 };
 DECLARE_ENUM_FLAG_OPERATORS(ImageFlagBits)
 
@@ -104,7 +111,7 @@ struct ImageBase {
 
     ImageInfo info;
 
-    u32 guest_size_bytes = 0;
+    u64 guest_size_bytes = 0;
     u32 unswizzled_size_bytes = 0;
     u32 converted_size_bytes = 0;
     u32 scale_rating = 0;
@@ -192,6 +199,15 @@ void NoteStorageWrite(ImageBase& image, u32 levels_before, const SubresourceRang
 /// Whether every level `range` covers holds a shader's storage writes and nothing newer.
 [[nodiscard]] bool HoldsStorageWrites(const ImageBase& image,
                                       const SubresourceRange& range) noexcept;
+
+/// Upstream API kept for parity; this fork has no sampling serial to bump.
+inline void NoteSamplingChange() noexcept {}
+
+/// Reports a failed host-side image allocation (the caller marks the image for a later retry).
+inline void NoteHostOutOfMemory(std::string_view operation, const ImageBase& image) {
+    LOG_ERROR(HW_GPU, "No host memory to {} image {:#x} ({} MiB); kept for a later try",
+              operation, image.gpu_addr, image.guest_size_bytes >> 20);
+}
 
 /// Sets an image's modification tick and raises its aliases' newest_alias_tick to it.
 template <typename Images>
