@@ -850,7 +850,7 @@ private:
     std::vector<std::pair<DAddr, u64>> uploaded_ranges;
 
     std::deque<PendingUnswizzle> unswizzle_queue;
-    u8 current_unswizzle_frame;
+    u8 current_unswizzle_frame{};
 
     // Superseded images (DeleteSupersededImages)
     std::vector<ImageId> superseded_ids;
