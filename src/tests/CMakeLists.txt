@@ -323,6 +323,15 @@ target_link_libraries(ncz_tests PRIVATE common OpenSSL::Crypto zstd::zstd
     ${PLATFORM_LIBRARIES} Catch2::Catch2WithMain Threads::Threads)
 add_test(NAME ncz_tests COMMAND ncz_tests)
 
+add_executable(texture_conversion_oom_tests
+    video_core/texture_conversion_oom.cpp
+    ../video_core/textures/astc.cpp
+    ../video_core/textures/bcn.cpp
+    ../video_core/textures/workers.cpp)
+target_link_libraries(texture_conversion_oom_tests PRIVATE common stb Catch2::Catch2WithMain
+    ${PLATFORM_LIBRARIES} Threads::Threads)
+add_test(NAME texture_conversion_oom_tests COMMAND texture_conversion_oom_tests)
+
 if (TARGET dynarmic::dynarmic)
     target_sources(tests PRIVATE core/jit_codegen_options.cpp core/jit_ordered_loads.cpp core/jit_warmup.cpp core/window_trace.cpp)
     target_link_libraries(tests PRIVATE dynarmic::dynarmic)
