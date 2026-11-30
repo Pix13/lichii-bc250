@@ -409,7 +409,10 @@ struct System::Impl {
         }
         Kernel::Nx2ThreadStats::ReadSwitch();
         Service::FileSystem::ReadTraceScope::ReadSwitch();
-        kernel.Initialize();
+        if (const auto result = kernel.Initialize(); result.IsFailure()) {
+            LOG_CRITICAL(Core, "Failed to initialize guest kernel: {:#x}", result.raw);
+            return SystemResultStatus::ErrorMemoryAllocation;
+        }
         return SystemResultStatus::Success;
     }
 
