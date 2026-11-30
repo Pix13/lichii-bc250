@@ -7,10 +7,9 @@
 
 #include <chrono>
 #include <climits>
-#include <unordered_map>
-#include <vector>
 
 #include "common/common_types.h"
+#include "video_core/renderer_vulkan/vk_staging_buffer_entries.h"
 
 #include "video_core/vulkan_common/vulkan_memory_allocator.h"
 #include "video_core/vulkan_common/vulkan_wrapper.h"
@@ -39,7 +38,7 @@ public:
     ~StagingBufferPool();
 
     StagingBufferRef Request(size_t size, MemoryUsage usage, bool deferred = false);
-    void FreeDeferred(StagingBufferRef& ref);
+    void FreeDeferred(StagingBufferRef& ref) noexcept;
     /// Marks ref in use until the current tick. A Request stamps the tick it was made at; work
     /// recorded after a submit (Flush) that still uses the buffer must call this, or the pool
     /// reuses or frees it while the GPU still reads or writes it.
@@ -73,6 +72,7 @@ private:
         u64 index;
         VkDeviceSize capacity{}; ///< The buffer's size (device-local ones are not mapped)
         u64 tick = 0;
+        bool retired{};
 
         StagingBufferRef Ref() const noexcept {
             return {
@@ -87,17 +87,8 @@ private:
         }
     };
 
-    struct StagingBuffers {
-        std::vector<StagingBuffer> entries;
-        /// Handed out deferred, by index, until FreeDeferred: lookups don't scan them. Tens of
-        /// thousands of copies of GPU-written command list pages stay held in Hyrule Warriors:
-        /// Age of Imprisonment fights, which made each dispatch's copies scan them all.
-        std::unordered_map<u64, StagingBuffer> deferred;
-        size_t delete_index = 0;
-        size_t iterate_index = 0;
-    };
-
     static constexpr size_t NUM_LEVELS = sizeof(size_t) * CHAR_BIT;
+    using StagingBuffers = StagingBufferEntries<StagingBuffer>;
     /// Staging buffers over 2^23 bytes (8 MiB) are sized to 8 MiB steps (CreateStagingBuffer).
     static constexpr u32 LargeStagingLog2 = 23;
     static constexpr VkDeviceSize LargeStagingGranularity = 8ULL << 20;
