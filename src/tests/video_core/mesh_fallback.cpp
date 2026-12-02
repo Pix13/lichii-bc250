@@ -564,3 +564,247 @@ TEST_CASE("Mesh fallback pixel programs read per-primitive outputs flat",
     REQUIRE(HasDecoration(native, spv::Decoration::PerPrimitiveEXT));
     REQUIRE(HasBuiltIn(native, spv::BuiltIn::PrimitiveId));
 }
+
+namespace {
+// What the emitted prologue does: every store before the first control barrier, with the constants,
+// payload accesses and selects they use. The prologue ends with that barrier.
+struct PrologueScan {
+    struct Store {
+        u32 pointer;
+        u32 value;
+    };
+    struct Select {
+        u32 condition;
+        u32 on_true;
+        u32 on_false;
+    };
+    std::unordered_map<u32, u32> constants;
+    std::unordered_map<u32, u32> chain_bases;
+    std::unordered_map<u32, std::pair<u32, u32>> less_than;
+    std::unordered_map<u32, std::pair<u32, u32>> umins;
+    std::unordered_map<u32, Select> selects;
+    std::vector<Store> stores;
+    bool barrier_seen{};
+};
+
+PrologueScan ScanPrologue(const std::vector<u32>& code) {
+    const auto instructions{Instructions(code)};
+    const auto entry_point{
+        std::ranges::find(instructions, spv::Op::OpEntryPoint, &Instruction::op)};
+    REQUIRE(entry_point != instructions.end());
+    const auto function = [&](u32 id) {
+        const auto it{std::ranges::find_if(instructions, [&](const Instruction& inst) {
+            return inst.op == spv::Op::OpFunction && inst.operands[1] == id;
+        })};
+        REQUIRE(it != instructions.end());
+        return it;
+    };
+    auto prologue{function(entry_point->operands[1])};
+    if (entry_point->operands[0] == static_cast<u32>(spv::ExecutionModel::GLCompute)) {
+        REQUIRE((instructions.end() - prologue) > 2);
+        const auto& call{prologue[2]};
+        REQUIRE(call.op == spv::Op::OpFunctionCall);
+        prologue = function(call.operands[2]);
+    }
+
+    PrologueScan scan;
+    for (const Instruction& inst : instructions) {
+        if (inst.op == spv::Op::OpConstant) {
+            scan.constants[inst.operands[1]] = inst.operands[2];
+        }
+    }
+    for (auto it{prologue + 1};
+         it != instructions.end() && it->op != spv::Op::OpFunctionEnd && !scan.barrier_seen; ++it) {
+        const auto& inst{*it};
+        switch (inst.op) {
+        case spv::Op::OpControlBarrier:
+            scan.barrier_seen = true;
+            break;
+        case spv::Op::OpAccessChain:
+            if (inst.operands.size() == 4) {
+                scan.chain_bases[inst.operands[1]] = inst.operands[2];
+            }
+            break;
+        case spv::Op::OpULessThan:
+            scan.less_than[inst.operands[1]] = {inst.operands[2], inst.operands[3]};
+            break;
+        case spv::Op::OpExtInst:
+            if (inst.operands[3] == 38) { // GLSL.std.450 UMin
+                scan.umins[inst.operands[1]] = {inst.operands[4], inst.operands[5]};
+            }
+            break;
+        case spv::Op::OpSelect:
+            scan.selects[inst.operands[1]] = {inst.operands[2], inst.operands[3],
+                                              inst.operands[4]};
+            break;
+        case spv::Op::OpStore:
+            scan.stores.push_back({inst.operands[0], inst.operands[1]});
+            break;
+        default:
+            break;
+        }
+    }
+    return scan;
+}
+
+// The ids that OpName gives this debug name.
+std::vector<u32> IdsNamed(const std::vector<u32>& code, std::string_view name) {
+    std::vector<u32> ids;
+    for (const Instruction& inst : Instructions(code)) {
+        if (inst.op == spv::Op::OpName &&
+            std::string_view{reinterpret_cast<const char*>(inst.operands.data() + 1)} == name) {
+            ids.push_back(inst.operands[0]);
+        }
+    }
+    return ids;
+}
+
+bool IsConstant(const PrologueScan& scan, u32 id, u32 value) {
+    const auto it{scan.constants.find(id)};
+    return it != scan.constants.end() && it->second == value;
+}
+
+// Prologue stores whose pointer is an access chain into the named workgroup payload variable.
+std::vector<PrologueScan::Store> PayloadStores(const std::vector<u32>& code,
+                                               const PrologueScan& scan) {
+    const std::vector<u32> payload{IdsNamed(code, "task_payload")};
+    REQUIRE(payload.size() == 1);
+    std::vector<PrologueScan::Store> result;
+    for (const PrologueScan::Store& store : scan.stores) {
+        const auto chain{scan.chain_bases.find(store.pointer)};
+        if (chain != scan.chain_bases.end() && chain->second == payload[0]) {
+            result.push_back(store);
+        }
+    }
+    return result;
+}
+
+bool StoresZeroToPrimitiveCount(const std::vector<u32>& code) {
+    const PrologueScan scan{ScanPrologue(code)};
+    REQUIRE(scan.barrier_seen);
+    const std::vector<u32> count{IdsNamed(code, "isbe_primitive_count")};
+    REQUIRE(count.size() == 1);
+    return std::ranges::any_of(scan.stores, [&](const PrologueScan::Store& store) {
+        return store.pointer == count[0] && IsConstant(scan, store.value, 0);
+    });
+}
+} // Anonymous namespace
+
+TEST_CASE("Mesh programs zero the primitive count before the guest runs",
+          "[video_core][spirv][mesh_fallback]") {
+    // A mesh program that never writes its primitive count must read zero, not the previous
+    // workgroup's count.
+    for (const bool as_compute : {false, true}) {
+        const std::vector<u32> mesh{EmitProgram(Stage::Mesh, as_compute, false)};
+        Dump(mesh, as_compute ? "prologue-mesh-compute" : "prologue-mesh-native");
+        REQUIRE(StoresZeroToPrimitiveCount(mesh));
+    }
+    const std::vector<u32> after_task{EmitProgram(Stage::Mesh, true, true)};
+    Dump(after_task, "prologue-mesh-after-task");
+    REQUIRE(StoresZeroToPrimitiveCount(after_task));
+}
+
+TEST_CASE("Mesh emulation copies the task payload clamped to its stride and zero-fills past it",
+          "[video_core][spirv][mesh_fallback]") {
+    constexpr u32 stride{8};
+    const MeshInfo mesh{TriangleMesh()};
+    REQUIRE(mesh.payload_words > stride);
+    const std::vector<u32> code{
+        EmitProgram(Stage::Mesh, true, true, MakeProfile(), false, false, mesh, stride)};
+    Dump(code, "prologue-mesh-payload-copy");
+    const PrologueScan scan{ScanPrologue(code)};
+    REQUIRE(scan.barrier_seen);
+    const std::vector<PrologueScan::Store> stores{PayloadStores(code, scan)};
+    REQUIRE_FALSE(stores.empty());
+    for (const PrologueScan::Store& store : stores) {
+        // value = word < stride ? task payload word : 0
+        const auto select{scan.selects.find(store.value)};
+        REQUIRE(select != scan.selects.end());
+        REQUIRE(IsConstant(scan, select->second.on_false, 0));
+        const auto compare{scan.less_than.find(select->second.condition)};
+        REQUIRE(compare != scan.less_than.end());
+        REQUIRE(IsConstant(scan, compare->second.second, stride));
+    }
+    // The source word is clamped to the stride's last word, so the load never leaves the block.
+    const bool clamped_source{std::ranges::any_of(scan.umins, [&](const auto& umin) {
+        return IsConstant(scan, umin.second.second, stride - 1);
+    })};
+    REQUIRE(clamped_source);
+}
+
+TEST_CASE("Mesh fallback zeroes the payload region when no task fills it",
+          "[video_core][spirv][mesh_fallback]") {
+    // The task's own output, and a mesh program with no task, start from zeroed workgroup memory.
+    const std::vector<u32> task{EmitProgram(Stage::Task, true, true)};
+    const std::vector<u32> mesh{EmitProgram(Stage::Mesh, true, false)};
+    Dump(task, "prologue-task-compute-zero");
+    Dump(mesh, "prologue-mesh-compute-zero");
+    for (const std::vector<u32>* const code : {&task, &mesh}) {
+        const PrologueScan scan{ScanPrologue(*code)};
+        REQUIRE(scan.barrier_seen);
+        const std::vector<PrologueScan::Store> stores{PayloadStores(*code, scan)};
+        REQUIRE_FALSE(stores.empty());
+        for (const PrologueScan::Store& store : stores) {
+            REQUIRE(IsConstant(scan, store.value, 0));
+        }
+    }
+}
+
+TEST_CASE("Mesh fallback initialization preserves entry-block phi predecessors",
+          "[video_core][spirv][mesh_fallback]") {
+    using NodeType = IR::AbstractSyntaxNode::Type;
+    ObjectPool<IR::Inst> pool;
+    IR::Block entry{pool}, body{pool}, merge{pool};
+    IR::IREmitter start{entry}, end{merge};
+    entry.AddBranch(&body);
+    entry.AddBranch(&merge);
+    body.AddBranch(&merge);
+    start.Prologue();
+    const auto pred{start.IEqual(start.LocalInvocationIdX(), start.Imm32(0))};
+    merge.AppendNewInst(IR::Opcode::Phi, {});
+    auto& phi{merge.back()};
+    phi.SetFlags(IR::Type::U32);
+    phi.AddPhiOperand(&entry, start.Imm32(0U));
+    phi.AddPhiOperand(&body, start.Imm32(1U));
+    end.IsbeWriteMapU32(end.Imm32(3), IR::U32{IR::Value{&phi}});
+    end.Epilogue();
+
+    IR::Program program;
+    program.stage = Stage::Mesh;
+    program.workgroup_size = {32, 1, 1};
+    program.blocks = {&entry, &body, &merge};
+    program.post_order_blocks = {&merge, &body, &entry};
+    program.syntax_list = {
+        {{.block = &entry}, NodeType::Block}, {{.if_node{pred, &body, &merge}}, NodeType::If},
+        {{.block = &body}, NodeType::Block},  {{.end_if{&merge}}, NodeType::EndIf},
+        {{.block = &merge}, NodeType::Block}, {{}, NodeType::Return},
+    };
+    program.mesh = TriangleMesh();
+    program.info.is_mesh = true;
+    program.info.uses_workgroup_id = true;
+    program.info.uses_local_invocation_id = true;
+    RuntimeInfo runtime;
+    runtime.mesh_as_compute = true;
+    runtime.mesh_output_binding = OUTPUT_BINDING;
+    Backend::Bindings bindings;
+    const auto code{SPIRV::EmitSPIRV(MakeProfile(), runtime, program, bindings)};
+    Dump(code, "prologue-mesh-phi");
+
+    const u32 entry_id{entry.Definition<u32>()};
+    const u32 merge_id{merge.Definition<u32>()};
+    u32 label{};
+    bool entry_branches_to_merge{};
+    bool phi_uses_entry{};
+    for (const auto& inst : Instructions(code)) {
+        if (inst.op == spv::Op::OpLabel) {
+            label = inst.operands[0];
+        } else if (inst.op == spv::Op::OpBranchConditional && label == entry_id) {
+            entry_branches_to_merge = inst.operands[2] == merge_id;
+        } else if (inst.op == spv::Op::OpPhi && label == merge_id) {
+            REQUIRE(inst.operands.size() == 6);
+            phi_uses_entry = inst.operands[3] == entry_id || inst.operands[5] == entry_id;
+        }
+    }
+    CHECK(entry_branches_to_merge);
+    CHECK(phi_uses_entry);
+}
