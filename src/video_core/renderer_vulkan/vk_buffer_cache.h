@@ -187,6 +187,12 @@ public:
                     std::span<const VideoCommon::BufferCopy> copies, bool barrier,
                     bool can_reorder_upload = false);
 
+    [[nodiscard]] bool CanBatchListPageCopies() const noexcept;
+    /// Keeps the batch at its original position. A fully covered staging copy from the same tick
+    /// can be superseded while both records still belong to the recording thread's chunk.
+    void CopyListPageBatch(std::vector<VideoCommon::Nx2ListPageCopy<VkBuffer>> copies,
+                           std::source_location location = std::source_location::current());
+
     void PostCopyBarrier();
 
     void ClearBuffer(VkBuffer dest_buffer, u32 offset, size_t size, u32 value);
