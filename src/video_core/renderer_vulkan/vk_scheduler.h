@@ -465,6 +465,7 @@ private:
         GraphicsPipeline* graphics_pipeline = nullptr;
         bool is_rescaling = false;
         bool rescaling_defined = false;
+        bool rescaling_words_valid = false;
         bool mesh_layout = false;
         bool needs_state_enable_refresh = false;
         u32 descriptor_buffer_chunk = 0;
