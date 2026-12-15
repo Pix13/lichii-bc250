@@ -2613,7 +2613,10 @@ void TextureCache<P>::RefreshContents(Image& image, ImageId image_id) {
     }
     VideoCommon::Nx2Profile::Scope profile_scope{VideoCommon::Nx2Profile::Zone::TextureUpload};
 
+    const u64 previous_load_tick = image.load_tick;
+    const u32 previous_storage_written_levels = image.storage_written_levels;
     image.flags &= ~ImageFlagBits::CpuModified;
+    image.load_tick = modification_tick;
     image.storage_written_levels = 0;
 
     // Images uploaded by layer stay tracked while some of their layers are dirty.
@@ -2743,14 +2746,36 @@ void TextureCache<P>::RefreshContents(Image& image, ImageId image_id) {
     const u64 trace_faults = tc_trace ? Common::GetProcessPageFaults() : 0;
     auto trace_staged = trace_begin;
     upload_trace = {};
-    const bool chunked = UploadInChunks(image);
-    if (!chunked) {
-        auto staging = runtime.UploadStagingBuffer(MapSizeBytes(image));
-        if (tc_trace) {
-            trace_staged = TraceClock::now();
+    bool chunked{};
+    bool whole_upload{};
+    try {
+        // The chunks read guest memory into a buffer of their own (ExecuteUnswizzlePlan), which
+        // can fail as the whole upload's scratch does. If one fails after others were uploaded,
+        // the host image holds new and old contents mixed until the whole image is uploaded
+        // again, which CpuModified below asks for.
+        chunked = UploadInChunks(image);
+        if (!chunked) {
+            whole_upload = true;
+            auto staging = runtime.UploadStagingBuffer(MapSizeBytes(image));
+            if (tc_trace) {
+                trace_staged = TraceClock::now();
+            }
+            UploadImageContents(image, staging);
+            runtime.InsertUploadMemoryBarrier();
         }
-        UploadImageContents(image, staging);
-        runtime.InsertUploadMemoryBarrier();
+    } catch (const std::bad_alloc&) {
+        image.flags |= ImageFlagBits::CpuModified;
+        NoteSamplingChange();
+        image.load_tick = previous_load_tick;
+        image.storage_written_levels = previous_storage_written_levels;
+        if (False(image.flags & ImageFlagBits::Sparse) ||
+            True(image.flags & ImageFlagBits::Registered)) {
+            UntrackImage(image, image_id);
+        }
+        NoteHostOutOfMemory(whole_upload ? "upload" : "upload in chunks", image);
+        // Sampled as it is until it is uploaded again.
+        runtime.TransitionImageLayout(image);
+        return;
     }
     if (tc_trace) {
         using Ms = std::chrono::duration<double, std::milli>;
@@ -2796,6 +2821,9 @@ bool TextureCache<P>::UploadInChunks(Image& image) {
         MapSizeBytes(image) < min_size) {
         return false;
     }
+    // A new image gets its layout as a whole first: each chunk's upload only transitions the
+    // levels and layers it writes, and a chunk that fails would leave the rest without one.
+    runtime.TransitionImageLayout(image);
     for (u64 offset = 0; offset < image.guest_size_bytes; offset += chunk_size) {
         const std::array range{
             std::pair<u64, u64>{offset, std::min<u64>(offset + chunk_size, image.guest_size_bytes)}};

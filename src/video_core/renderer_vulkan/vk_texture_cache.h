@@ -565,6 +565,10 @@ public:
         return std::exchange(initialized, true);
     }
 
+    [[nodiscard]] bool IsInitialized() const noexcept {
+        return initialized;
+    }
+
     VkImageView StorageImageView(s32 level) noexcept;
 
     /// A storage view of one layer of a host level (decoding only some layers of an array).
