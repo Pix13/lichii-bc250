@@ -26,6 +26,15 @@ QFont GetMonospaceFont() {
     return font;
 }
 
+bool RunningUnderGamescope() {
+    static const bool gamescope =
+        !qEnvironmentVariableIsEmpty("GAMESCOPE_WAYLAND_DISPLAY") ||
+        qEnvironmentVariable("XDG_CURRENT_DESKTOP")
+            .split(u':')
+            .contains(QStringLiteral("gamescope"), Qt::CaseInsensitive);
+    return gamescope;
+}
+
 QIcon MenuIcon(const char* name) {
     QIcon icon;
     if (UISettings::values.theme != "lichii") {

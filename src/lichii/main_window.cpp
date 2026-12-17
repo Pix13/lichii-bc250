@@ -3887,6 +3887,10 @@ bool MainWindow::ConfirmShutdownGame() {
 void MainWindow::OnLoadComplete() {
     loading_screen->OnLoadComplete();
 
+    if (RunningUnderGamescope()) {
+        LOG_INFO(Frontend, "Running under Gamescope: overlay windows are off");
+        return;
+    }
     perf_overlay = new PerformanceOverlay(this);
     perf_overlay->setVisible(ui->action_Show_Performance_Overlay->isChecked());
 
