@@ -198,28 +198,32 @@ void StagingBufferPool::ReleaseIdleLarge(StagingBuffersCache& cache, VkDeviceSiz
 }
 
 StagingBufferRef StagingBufferPool::GetStreamBuffer(size_t size) {
+    const u64 current_tick = scheduler.CurrentTick();
+    // Mark the regions the cursor has left with this tick before the checks: a fallback
+    // leaves the cursor untouched, and the next request must still see them as written.
+    std::fill(sync_ticks.begin() + Region(used_iterator), sync_ticks.begin() + Region(iterator),
+              current_tick);
+    used_iterator = iterator;
+
     if (AreRegionsActive(Region(free_iterator) + 1,
                          (std::min)(Region(iterator + size) + 1, NUM_SYNCS))) {
         // Avoid waiting for the previous usages to be free
         return GetStagingBuffer(size, MemoryUsage::Upload);
     }
-    const u64 current_tick = scheduler.CurrentTick();
-    std::fill(sync_ticks.begin() + Region(used_iterator), sync_ticks.begin() + Region(iterator),
-              current_tick);
-    used_iterator = iterator;
+    const bool wraps = iterator + size >= stream_buffer_size;
+    // Ask about the first region before moving the cursor back to the start: once the cursor
+    // is at the start, that region counts as checked and later requests would be handed space
+    // in it unchecked, over data whose copies have not run yet.
+    if (wraps && AreRegionsActive(0, Region(size) + 1)) {
+        return GetStagingBuffer(size, MemoryUsage::Upload);
+    }
     free_iterator = (std::max)(free_iterator, iterator + size);
-
-    if (iterator + size >= stream_buffer_size) {
+    if (wraps) {
         std::fill(sync_ticks.begin() + Region(used_iterator), sync_ticks.begin() + NUM_SYNCS,
                   current_tick);
         used_iterator = 0;
         iterator = 0;
         free_iterator = size;
-
-        if (AreRegionsActive(0, Region(size) + 1)) {
-            // Avoid waiting for the previous usages to be free
-            return GetStagingBuffer(size, MemoryUsage::Upload);
-        }
     }
     const size_t offset = iterator;
     iterator = Common::AlignUp(iterator + size, MAX_ALIGNMENT);
