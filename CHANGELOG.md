@@ -4,6 +4,43 @@ Versions follow `main`: the README title carries the current one, and it goes up
 every merge into `main`. Entries before v4 are dated only.
 
 
+### v22 — 2026-12-17: latest Lichii for Mario Kart World, memory and stability fixes
+
+- **Merged 38 upstream Lichii changes up to build 715**, keeping the fork's BC-250 tuning
+  (GPU split and thread pinning, shared JIT, mesh arena 16 MiB, ASTC chunking 64 MiB).
+- **Mario Kart World:** oversized lightmaps are uploaded at lower detail instead of failing
+  (#2459); unpublished compute list-page copies are coalesced (#2889); mesh fallback primitives
+  are culled out of range and its task lookup, outputs and arena demand are bounded
+  (#2777, #2820, #2823, #2826, #2829); per-draw back-thread work and constant-buffer rewrites
+  are trimmed (#2173, #2215, #2883, #2886); GPU-written readback pages and single list-page
+  copy barriers are batched (#2483, #2797); an upload whose regions' last use finished is
+  reordered (#2652); command list copies are submitted early when the GPU is idle (#2466);
+  native submissions end at render-pass boundaries (#2481); the stream buffer checks its first
+  region before wrapping (#2576); complete front 3D register runs are dispatched directly
+  (#2887); buffers unused for 3600 frames are collected below the 512 MiB trigger (#2465);
+  mesh fallback gives each prologue element one writer (#2829).
+- **Rendering and stability:** FSR 3.1 dynamic resolution and Vulkan rescaling fixes (#3336);
+  Vulkan SMAA and FSR 3 present images are shared (#2464); shader cache v2 reuses driver blobs
+  stored in the same session (#2349); texture cache drops views with no matching subresource
+  (#2608); the async unswizzle cooldown is initialised (#2488); surfaces that never present are
+  kept off the main window (#2801).
+- **Memory resilience:** a failed allocation in a chunked texture upload, an async decode and
+  deferred staging buffers are recovered instead of aborting (#2321, #2744, #2727); driver
+  pipeline cache save and runtime pipeline diagnostic allocation failures are handled (#2725,
+  #2732); shader-pool returns no longer terminate pipeline builds (#2730); boot stops cleanly
+  when a system memory allocation fails (#2728).
+- **Audio:** the SDL sink holds its own SDL audio reference (#2860); resampler, limiter and
+  circular buffer fixes are ported (#2766).
+- **Desktop and network:** overlay windows are skipped under Gamescope (#2811); an external
+  SIGTERM closes without the close-confirmation card (#2861, adapted to the fork's dialog);
+  the process ends at once when the X server goes away (#2862); LDN room play uses a /24 subnet
+  mask (#2418).
+- **Skipped from upstream:** fixes that depend on upstream's GPURender/render-follower path or
+  on files this fork does not carry (#3330, #2898, #3293, #3294, #3266, #3315, #2492, #3191,
+  #2634, #2748, #2749); they are left for a later merge.
+- No on-console benchmark has been run on v22 yet.
+
+
 ### v21 — 2026-11-21: more players, cold-cache texture fix
 
 - **Players 2-4 on extra controllers.** A second, third or fourth pad now plays as the next player
